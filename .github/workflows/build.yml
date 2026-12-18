@@ -1,0 +1,105 @@
+name: Extract NSP, Build BananaNative (Android 10) & Pack Sonic Superstars
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_nsp_gdrive_id:
+        description: 'Google Drive File ID of base Sonic Superstars .nsp'
+        required: true
+        type: string
+      update_nsp_gdrive_id:
+        description: 'Google Drive File ID of v1.1.8 update .nsp (leave blank if already merged)'
+        required: false
+        type: string
+      prod_keys_gdrive_id:
+        description: 'Google Drive File ID of your prod.keys file'
+        required: true
+        type: string
+
+jobs:
+  build-and-pack:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout BananaNative
+        uses: actions/checkout@v4
+        with:
+          repository: Zhangbu/BananaNative
+          ref: android
+
+      - name: Set up Java 17 & Android SDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Patch minSdk to 29 (Android 10)
+        run: |
+          find android -name "build.gradle*" -exec sed -i -E 's/(minSdk(Version)?[[:space:]]*=*[[:space:]]*)[0-9]+/\129/g' {} +
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Set up Micromamba
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-file: android/environment.yml
+          init-shell: bash
+
+      - name: Build Debug APK
+        shell: bash -el {0}
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Install nstool & gdown
+        shell: bash -el {0}
+        run: |
+          pip install gdown
+          sudo apt-get update && sudo apt-get install -y build-essential git p7zip-full
+          git clone https://github.com /tmp/nstool
+          cd /tmp/nstool && make -j$(nproc)
+          sudo cp bin/nstool /usr/local/bin/
+
+      - name: Download & Extract NSP
+        shell: bash -el {0}
+        run: |
+          mkdir -p keys SonicSuperstars/base/exefs SonicSuperstars/base/romfs nsp_files
+          gdown --id "${{ github.event.inputs.prod_keys_gdrive_id }}" -O keys/prod.keys
+          gdown --id "${{ github.event.inputs.base_nsp_gdrive_id }}" -O nsp_files/base.nsp
+          
+          mkdir -p nsp_files/base_unpacked
+          nstool -k keys/prod.keys -x nsp_files/base_unpacked nsp_files/base.nsp
+          BASE_NCA=$(find nsp_files/base_unpacked -name "*.nca" -exec du -b {} + | sort -nr | head -n1 | cut -f2)
+          
+          if [ -n "${{ github.event.inputs.update_nsp_gdrive_id }}" ]; then
+            gdown --id "${{ github.event.inputs.update_nsp_gdrive_id }}" -O nsp_files/update.nsp
+            mkdir -p nsp_files/upd_unpacked
+            nstool -k keys/prod.keys -x nsp_files/upd_unpacked nsp_files/update.nsp
+            UPD_NCA=$(find nsp_files/upd_unpacked -name "*.nca" -exec du -b {} + | sort -nr | head -n1 | cut -f2)
+            nstool -k keys/prod.keys --basenca="$BASE_NCA" --exefsdir=SonicSuperstars/base/exefs --romfsdir=SonicSuperstars/base/romfs "$UPD_NCA"
+          else
+            nstool -k keys/prod.keys --exefsdir=SonicSuperstars/base/exefs --romfsdir=SonicSuperstars/base/romfs "$BASE_NCA"
+          fi
+
+      - name: Run pack_android.py
+        shell: bash -el {0}
+        run: |
+          python3 scripts/pack_android.py SonicSuperstars
+
+      - name: Upload APK, Game Pack & Extracted Game Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: banananative-sonic-superstars-ready
+          path: |
+            android/app/build/outputs/apk/debug/*.apk
+            *-work/android-pack
+            SonicSuperstars/base
+          if-no-files-found: warn
+          
