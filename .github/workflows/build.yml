@@ -11,10 +11,6 @@ on:
         description: 'Google Drive File ID of v1.1.8 update .nsp (leave blank if already merged)'
         required: false
         type: string
-      prod_keys_gdrive_id:
-        description: 'Google Drive File ID of your prod.keys file'
-        required: true
-        type: string
 
 jobs:
   build-and-pack:
@@ -69,9 +65,11 @@ jobs:
 
       - name: Download & Extract NSP
         shell: bash -el {0}
+        env:
+          PROD_KEYS_TEXT: ${{ secrets.PROD_KEYS }}
         run: |
           mkdir -p keys SonicSuperstars/base/exefs SonicSuperstars/base/romfs nsp_files
-          gdown --id "${{ github.event.inputs.prod_keys_gdrive_id }}" -O keys/prod.keys
+          printf "%s\n" "$PROD_KEYS_TEXT" > keys/prod.keys
           gdown --id "${{ github.event.inputs.base_nsp_gdrive_id }}" -O nsp_files/base.nsp
           
           mkdir -p nsp_files/base_unpacked
